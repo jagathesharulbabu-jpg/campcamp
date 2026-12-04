@@ -1241,11 +1241,14 @@ function renderApp() {
  * Formats latest Google Sheet entry timestamp for a geo card ONLY when a real new entry was recorded.
  */
 function getGeoCardLastCallString(geo) {
+  const calls = Number(geo.calls_count || 0);
+  if (calls <= 0) return 'No calls yet';
+
   const iso = geo.last_entry_iso;
-  if (!iso) return '';
+  if (!iso) return 'Waiting for new entry';
   try {
     const d = new Date(iso);
-    if (isNaN(d.getTime())) return geo.last_call_time || '';
+    if (isNaN(d.getTime())) return geo.last_call_time || 'Waiting for new entry';
     const diffMins = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
     const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
     if (diffMins < 1) return `Just now (${timeStr})`;
@@ -1257,7 +1260,7 @@ function getGeoCardLastCallString(geo) {
     const dateFormatted = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     return `${dateFormatted}, ${timeStr}`;
   } catch (e) {
-    return geo.last_call_time || '';
+    return geo.last_call_time || 'Waiting for new entry';
   }
 }
 
@@ -1358,12 +1361,10 @@ function renderGeoCards() {
           <span class="geo-calls-unit">Calls</span>
         </div>
 
-        ${lastCallStr ? `
-          <div class="geo-card-time-row">
-            <span class="geo-time-icon">🕒</span>
-            <span class="geo-last-call-text">Last entry: <strong class="geo-time-highlight">${escapeHtml(lastCallStr)}</strong></span>
-          </div>
-        ` : ''}
+        <div class="geo-card-time-row">
+          <span class="geo-time-icon">🕒</span>
+          <span class="geo-last-call-text">Last call: <strong class="geo-time-highlight">${escapeHtml(lastCallStr)}</strong></span>
+        </div>
       </div>
     `;
   }).join('');

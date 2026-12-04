@@ -106,8 +106,8 @@ def get_geo_call_stats(force=False, quick=False):
 
         # Only show entry timestamp if a new mobile number was actually entered in this sheet column
         entry_iso = lookup_column_value(column_entry_times, field_name, default='') if field_name else ''
-        last_call_time = ''
-        if entry_iso:
+        last_call_time = 'No calls yet' if calls <= 0 else 'Waiting for new entry'
+        if calls > 0 and entry_iso:
             try:
                 from django.utils.dateparse import parse_datetime
                 dt = parse_datetime(entry_iso)
@@ -122,7 +122,7 @@ def get_geo_call_stats(force=False, quick=False):
                     else:
                         last_call_time = f"Today {time_str} ({mins // 60}h {mins % 60}m ago)"
             except Exception:
-                last_call_time = ''
+                pass
 
         geo_item = {
             'id': country.id,

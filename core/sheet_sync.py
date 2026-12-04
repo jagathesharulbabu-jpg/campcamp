@@ -9,6 +9,7 @@ Features:
    Can be locked to prevent accidental changes.
 """
 
+import hashlib
 import os
 import json
 import csv
@@ -306,8 +307,8 @@ def lookup_column_calls(column_counts, field_name):
 
 def parse_raw_column_calls_detailed(rows):
     """
-    Counts non-empty phone rows under each column in Row 1 and tracks the
-    latest (bottom-most) non-empty entry value per column.
+    Counts non-empty phone rows under each column in Row 1 and computes a
+    compact digest of the column's entries to detect any new number added at top or bottom.
     """
     if not rows or len(rows) < 1:
         return {}, [], {}
@@ -323,17 +324,19 @@ def parse_raw_column_calls_detailed(rows):
             continue
 
         ordered_headers.append(header_str)
-        call_count = 0
-        latest_val = ''
+        entries = []
         for row in rows[1:]:
             if col_idx < len(row):
                 val = str(row[col_idx]).strip()
                 if val and val not in ('-', 'N/A', 'NONE', 'NULL', header_str):
-                    call_count += 1
-                    latest_val = val
+                    entries.append(val)
 
-        raw_counts[header_str] = call_count
-        last_values[header_str] = latest_val
+        raw_counts[header_str] = len(entries)
+        if entries:
+            digest = hashlib.md5('\n'.join(entries).encode('utf-8')).hexdigest()
+            last_values[header_str] = f"md5:{digest}"
+        else:
+            last_values[header_str] = ''
 
     return raw_counts, ordered_headers, last_values
 
@@ -387,12 +390,14 @@ def update_column_activity_timestamps(tab_name, raw_counts, last_values):
                         obj.last_value = ''
                         obj.last_entry_at = None
                         changed = True
-                elif cnt > obj.last_count or (cnt == obj.last_count and latest_val and obj.last_value and latest_val != obj.last_value):
+                elif cnt > obj.last_count or (
+                    cnt == obj.last_count and latest_val and obj.last_value.startswith('md5:') and latest_val != obj.last_value
+                ):
                     obj.last_count = cnt
                     obj.last_value = latest_val
                     obj.last_entry_at = now
                     changed = True
-                elif cnt < obj.last_count or (not obj.last_value and latest_val):
+                elif cnt < obj.last_count or (not obj.last_value.startswith('md5:') and latest_val):
                     obj.last_count = cnt
                     obj.last_value = latest_val
                     changed = True
