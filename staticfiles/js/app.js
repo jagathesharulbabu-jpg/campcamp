@@ -12,6 +12,18 @@ function getCsrfToken() {
   return match ? match[1] : '';
 }
 
+// Safely parse JSON from localStorage without ever breaking app init
+function safeJsonParse(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed !== null && parsed !== undefined ? parsed : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
 // 2. Global Application State
 const state = {
   countries: [],
@@ -25,8 +37,10 @@ const state = {
     AZURE: 'ALL'
   },
   collapsedCountryIds: new Set(),
-  trackedGeos: JSON.parse(localStorage.getItem('tracked_geos') || 'null'),
-  removedGeos: new Set(JSON.parse(localStorage.getItem('removed_geos') || '[]')),
+  trackedGeos: safeJsonParse('tracked_geos', null),
+  removedGeos: new Set((safeJsonParse('removed_geos', []) || []).map(String)),
+  lastCallTimestamps: safeJsonParse('last_call_timestamps', {}),
+  lastKnownCallCounts: safeJsonParse('last_call_counts', {}),
   geoList: [],
   isLoadingCalls: false,
   allGeosData: {},
@@ -34,8 +48,8 @@ const state = {
   lastTabs: null,
   allTabs: null,
   tabMode: 'auto',
-  todayTab: '25-nov-26',
-  activeTabName: '25-nov-26',
+  todayTab: '4-dec-26',
+  activeTabName: '4-dec-26',
   recentTabs: [],
   sheet1TabOverride: '',
   sheet2TabOverride: '',
@@ -847,7 +861,7 @@ function renderCountryCard(country, idx) {
           return `
             <div class="client-block">
               <div class="client-block-header">
-                
+               
                 <button class="btn btn-primary btn-sm" data-add-entry="${country.id}" data-client-id="${client.id}">
                   + Add Link Entry
                 </button>
@@ -1227,12 +1241,39 @@ function renderApp() {
  */
 function getGeoCardLastCallString(geo) {
   const calls = Number(geo.calls_count || 0);
-  if (calls <= 0) return "No calls yet";
-  const cid = String(geo.id);
-  if (!state.lastCallTimestamps[cid]) {
-    state.lastCallTimestamps[cid] = Date.now();
-    try { localStorage.setItem('last_call_timestamps', JSON.stringify(state.lastCallTimestamps)); } catch (e) {}
+  const cid = String(geo.id || geo.code || '');
+  if (!state.lastCallTimestamps || typeof state.lastCallTimestamps !== 'object') {
+    state.lastCallTimestamps = {};
   }
+  if (!state.lastKnownCallCounts || typeof state.lastKnownCallCounts !== 'object') {
+    state.lastKnownCallCounts = {};
+  }
+
+  if (calls <= 0) {
+    if (cid && (state.lastCallTimestamps[cid] || state.lastKnownCallCounts[cid])) {
+      delete state.lastCallTimestamps[cid];
+      state.lastKnownCallCounts[cid] = 0;
+      try {
+        localStorage.setItem('last_call_timestamps', JSON.stringify(state.lastCallTimestamps));
+        localStorage.setItem('last_call_counts', JSON.stringify(state.lastKnownCallCounts));
+      } catch (e) {}
+    }
+    return "No calls yet";
+  }
+
+  const prevCount = Number(state.lastKnownCallCounts[cid] || 0);
+  if (!state.lastCallTimestamps[cid] || calls > prevCount) {
+    state.lastCallTimestamps[cid] = Date.now();
+    state.lastKnownCallCounts[cid] = calls;
+    try {
+      localStorage.setItem('last_call_timestamps', JSON.stringify(state.lastCallTimestamps));
+      localStorage.setItem('last_call_counts', JSON.stringify(state.lastKnownCallCounts));
+    } catch (e) {}
+  } else if (calls !== prevCount) {
+    state.lastKnownCallCounts[cid] = calls;
+    try { localStorage.setItem('last_call_counts', JSON.stringify(state.lastKnownCallCounts)); } catch (e) {}
+  }
+
   const recorded = state.lastCallTimestamps[cid] || Date.now();
   const diffMins = Math.max(0, Math.floor((Date.now() - recorded) / 60000));
   const timeStr = new Date(recorded).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -1401,19 +1442,17 @@ function renderAvailableGeosPicker() {
   container.innerHTML = fullList.map(g => {
     const isHidden = removedSet.has(String(g.id)) || (!g.id && removedSet.has(String(g.code)));
     return `
-      <div class="geo-pick-card ${isHidden ? 'is-available' : 'is-already-active'}" 
+      <button type="button" class="geo-pick-card ${isHidden ? 'is-available' : 'is-already-active'}" 
            data-pick-geo-id="${g.id}" 
            data-pick-code="${g.code}" 
            data-pick-name="${escapeHtml(g.name)}" 
-           role="button"
-           tabindex="0"
            title="${isHidden ? 'Click to add to Live Pulse' : 'Currently visible in Live Pulse'}">
         <span class="geo-pick-flag">${escapeHtml(g.code || g.flag || '🌍')}</span>
         <span class="geo-pick-name truncate">${escapeHtml(g.name)}</span>
         ${isHidden 
           ? '<span class="geo-pick-action-btn">+ Add</span>' 
           : '<span class="geo-pick-status-active">✓ Active</span>'}
-      </div>
+      </button>
     `;
   }).join('');
 }
@@ -1554,17 +1593,27 @@ function updateGeoCardStatuses() {
   if (!geoCards.length || !state.countries.length) return;
 
   geoCards.forEach(card => {
+    const geoId = card.dataset.geoId;
     const code = (card.dataset.geoCode || '').toUpperCase();
 
-    const matching = state.countries.filter(c => {
-      const name = (c.name || '').toUpperCase();
-      if (code === 'DE') return name.includes('DE') || name.includes('GERMANY');
-      if (code === 'AT') return name.includes('AT') || name.includes('AUSTRIA');
-      if (code === 'GB' || code === 'UK') return name.includes('GB') || name.includes('UK') || name.includes('UNITED KINGDOM');
-      if (code === 'US' || code === 'USA') return name.includes('US') || name.includes('USA') || name.includes('UNITED STATES');
-      if (code === 'AE' || code === 'UAE') return name.includes('AE') || name.includes('UAE') || name.includes('EMIRATES');
-      return name.includes(code);
-    });
+    let matching = [];
+    if (geoId) {
+      const exact = state.countries.find(c => String(c.id) === String(geoId));
+      if (exact) matching = [exact];
+    }
+    if (matching.length === 0 && code) {
+      matching = state.countries.filter(c => {
+        const name = (c.name || '').toUpperCase();
+        if (code === 'DE') return name.includes('DE') || name.includes('GERMANY');
+        if (code === 'AT') return name.includes('AT') || name.includes('AUSTRIA');
+        if (code === 'GB' || code === 'UK') return name.includes('GB') || name.includes('UK') || name.includes('UNITED KINGDOM');
+        if (code === 'US' || code === 'USA') return name.includes('US') || name.includes('USA') || name.includes('UNITED STATES');
+        if (code === 'AE' || code === 'UAE') return name.includes('AE') || name.includes('UAE') || name.includes('EMIRATES');
+        return name.includes(code);
+      });
+    }
+
+    if (matching.length === 0) return;
 
     const hasActive = matching.some(c => (c.status || '').toUpperCase() === 'ACTIVE');
 
@@ -1583,13 +1632,10 @@ function updateGeoCardStatuses() {
       indicator.title = `${code} is ${hasActive ? 'Active (Running)' : 'Paused (Stopped)'}`;
     }
 
-    if (hasActive) {
-      card.classList.remove('geo-is-paused');
-      card.classList.add('geo-is-active');
-    } else {
-      card.classList.remove('geo-is-active');
-      card.classList.add('geo-is-paused');
-    }
+    card.classList.toggle('geo-is-active', hasActive);
+    card.classList.toggle('geo-is-paused', !hasActive);
+    card.classList.toggle('geo-card-emerald', hasActive);
+    card.classList.toggle('geo-card-blue', !hasActive);
   });
 }
 
@@ -1952,13 +1998,25 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Live Geo Calls Sync Button Handler (Forces fresh sync from Google Sheets last tabs)
-  document.getElementById('refreshGeoCallsBtn')?.addEventListener('click', async () => {
-    const data = await state.fetchGeoCalls(true);
-    if (data) {
-      const tabInfo = data.last_tabs ? ` (Tab: ${data.last_tabs.sheet1?.name || 'Latest'})` : '';
-      showToast(data.sheet_connected ? `Synchronized calls from last tab of Google Sheets${tabInfo}` : 'Synced calls from database & ready for Sheet sync', 'success');
-    } else {
-      showToast('Error syncing geo calls', 'error');
+  document.getElementById('refreshGeoCallsBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const labelSpan = btn.querySelector('span');
+    const origText = labelSpan ? labelSpan.textContent : 'Live Sync';
+    btn.disabled = true;
+    btn.classList.add('opacity-70');
+    if (labelSpan) labelSpan.textContent = 'Syncing...';
+    try {
+      const data = await state.fetchGeoCalls(true);
+      if (data) {
+        const tabInfo = data.last_tabs ? ` (Tab: ${data.last_tabs.sheet1?.name || 'Latest'})` : '';
+        showToast(data.sheet_connected ? `Synchronized calls from Google Sheets${tabInfo}` : 'Synced calls from database & ready for Sheet sync', 'success');
+      } else {
+        showToast('Error syncing geo calls', 'error');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('opacity-70');
+      if (labelSpan) labelSpan.textContent = origText;
     }
   });
 
@@ -2166,6 +2224,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Pick Geo Chip from Available Sheet Geos
     const pickChip = e.target.closest('[data-pick-code], [data-pick-geo-id]');
     if (pickChip) {
+      e.preventDefault();
       const geoId = pickChip.dataset.pickGeoId;
       const code = (pickChip.dataset.pickCode || '').toUpperCase();
       const name = pickChip.dataset.pickName || code;
@@ -2180,6 +2239,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (code) state.removedGeos.delete(String(code));
       try { localStorage.setItem('removed_geos', JSON.stringify(Array.from(state.removedGeos))); } catch (err) {}
       renderGeoCards();
+      updateGeoCardStatuses();
       renderAvailableGeosPicker();
       Modal.close('addGeoModal');
       showToast(`Added ${name} to Live Pulse Tracker`, 'success');
@@ -2202,26 +2262,8 @@ document.addEventListener('DOMContentLoaded', () => {
         localStorage.setItem('removed_geos', JSON.stringify(Array.from(state.removedGeos)));
       } catch (err) {}
 
-      // Instant visual feedback with smooth collapse animation
-      if (card) {
-        card.style.transition = 'all 0.18s ease-out';
-        card.style.opacity = '0';
-        card.style.transform = 'scale(0.85)';
-        setTimeout(() => {
-          card.remove();
-          // Update total calls count in header pill
-          const remaining = document.querySelectorAll('.geo-call-card');
-          let remainingTotal = 0;
-          remaining.forEach(c => {
-            const cnt = c.querySelector('.geo-calls-count');
-            if (cnt) remainingTotal += (parseInt(cnt.textContent, 10) || 0);
-          });
-          const totEl = document.getElementById('totalCallsTodayCount');
-          if (totEl) totEl.textContent = remainingTotal;
-        }, 180);
-      }
-
       renderGeoCards();
+      updateGeoCardStatuses();
       renderAvailableGeosPicker();
       showToast('Removed country from Live Pulse Tracker', 'info');
       return;
@@ -2251,7 +2293,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Edit Country Mobile Number Modal
-
     const editMobBtn = e.target.closest('[data-edit-mobile]');
     if (editMobBtn) {
       const clientId = editMobBtn.dataset.editMobile;
@@ -2523,6 +2564,8 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('viewCampaignsSection')?.classList.add('hidden');
       document.getElementById('viewDigitalOceanSection')?.classList.add('hidden');
       document.getElementById('viewAzureSection')?.classList.add('hidden');
+      document.getElementById('viewRevocallsSection')?.classList.add('hidden');
+      document.getElementById('viewSettingsSection')?.classList.add('hidden');
       
       const fullTitle = tabName ? `${base.title} [Last Tab: ${tabName}]` : base.title;
       if (sheetTitle) sheetTitle.textContent = fullTitle;

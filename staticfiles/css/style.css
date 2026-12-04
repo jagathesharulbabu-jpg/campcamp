@@ -4023,6 +4023,7 @@ body.sidebar-mobile-locked {
   align-items: center;
   justify-content: space-between;
   gap: 0.65rem;
+  width: 100%;
   padding: 0.65rem 0.85rem;
   border-radius: var(--radius-md);
   border: 1.5px solid #e2e8f0;
