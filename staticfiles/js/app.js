@@ -1686,6 +1686,10 @@ function renderRevocallsSection() {
   const webhookDisplay = document.getElementById('revocallsWebhookUrlDisplay');
 
   if (statToday) statToday.textContent = state.revocallsStats.total_today || 0;
+  const statLastCall = document.getElementById('revocallsStatLastCall');
+  if (statLastCall) {
+    statLastCall.textContent = `🕒 Last call: ${state.revocallsStats.last_call_today || 'No calls yet'}`;
+  }
   if (statAnswered) statAnswered.textContent = state.revocallsStats.answered_today || 0;
   if (statMissed) statMissed.textContent = state.revocallsStats.missed_today || 0;
   if (statDuration) statDuration.textContent = state.revocallsStats.total_duration_today_formatted || '0s';
@@ -1718,11 +1722,12 @@ function renderRevocallsSection() {
       dialedWrap.classList.remove('hidden');
       dialedChips.innerHTML = list.map(d => {
         const isSelected = state.revocallsDialedFilter === d.number;
+        const lastInfo = d.last_call_time ? ` &bull; Last: ${escapeHtml(d.last_call_ago)} (${escapeHtml(d.last_call_time)})` : '';
         return `
           <button type="button" class="px-2.5 py-1 rounded-full font-mono text-[11px] font-bold border transition-all ${isSelected ? 'bg-blue-600 text-white border-blue-600 shadow-xs' : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'}"
                   data-revo-dialed="${escapeHtml(d.number)}"
                   title="Filter calls to dialed number ${escapeHtml(d.number)}">
-            ${escapeHtml(d.number)} <span class="ml-1 opacity-80">(${d.count})</span>
+            ${escapeHtml(d.number)} <span class="ml-1 opacity-90">(${d.count} Calls${lastInfo})</span>
           </button>
         `;
       }).join('') + (state.revocallsDialedFilter ? `<button type="button" class="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-800 underline" data-revo-dialed="">Clear filter</button>` : '');

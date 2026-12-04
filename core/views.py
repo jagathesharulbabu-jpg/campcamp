@@ -9,7 +9,7 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 from django.views.decorators.csrf import csrf_exempt
 from django.utils import timezone
-from django.db.models import Count, Q
+from django.db.models import Count, Max, Q
 from django.urls import reverse
 from django.conf import settings
 
@@ -453,14 +453,42 @@ def revocalls_calls_api(request):
     total_duration_today = sum(today_qs.values_list('duration_seconds', flat=True))
     total_all_time = RevocallsCall.objects.count()
 
-    # Breakdown by Dialed Number today (helps verify daily rotating dialed numbers like +18339151701)
+    now_local = timezone.localtime(timezone.now())
+
+    def _format_ago(dt_val):
+        dt_loc = timezone.localtime(dt_val)
+        diff_sec = max(0, int((now_local - dt_loc).total_seconds()))
+        if diff_sec < 60:
+            return "Just now", dt_loc
+        elif diff_sec < 3600:
+            return f"{diff_sec // 60}m ago", dt_loc
+        elif diff_sec < 86400:
+            return f"{diff_sec // 3600}h ago", dt_loc
+        return f"{diff_sec // 86400}d ago", dt_loc
+
+    # Breakdown by Dialed Number today (count + last call time per daily rotating dialed number)
     dialed_rows = (
         today_qs.exclude(destination_number='')
         .values('destination_number')
-        .annotate(cnt=Count('id'))
+        .annotate(cnt=Count('id'), last_call=Max('call_time'))
         .order_by('-cnt')[:8]
     )
-    dialed_breakdown = [{'number': r['destination_number'], 'count': r['cnt']} for r in dialed_rows]
+    dialed_breakdown = []
+    for r in dialed_rows:
+        ago_str, dt_loc = _format_ago(r['last_call'])
+        dialed_breakdown.append({
+            'number': r['destination_number'],
+            'count': r['cnt'],
+            'last_call_time': dt_loc.strftime('%H:%M'),
+            'last_call_ago': ago_str,
+        })
+
+    latest_today_call = today_qs.order_by('-call_time').first()
+    if latest_today_call:
+        lt_ago, lt_loc = _format_ago(latest_today_call.call_time)
+        last_call_today_display = f"{lt_ago} ({lt_loc.strftime('%H:%M')})"
+    else:
+        last_call_today_display = "No calls yet"
 
     dur_mins = total_duration_today // 60
     dur_secs = total_duration_today % 60
@@ -496,19 +524,9 @@ def revocalls_calls_api(request):
     limit = min(int(request.GET.get('limit') or 50), 200)
     calls_qs = query.order_by('-call_time')[:limit]
 
-    now_local = timezone.localtime(timezone.now())
     calls_data = []
     for c in calls_qs:
-        c_time_local = timezone.localtime(c.call_time)
-        diff_sec = int((now_local - c_time_local).total_seconds())
-        if diff_sec < 60:
-            ago = "Just now"
-        elif diff_sec < 3600:
-            ago = f"{diff_sec // 60}m ago"
-        elif diff_sec < 86400:
-            ago = f"{diff_sec // 3600}h ago"
-        else:
-            ago = f"{diff_sec // 86400}d ago"
+        ago, c_time_local = _format_ago(c.call_time)
 
         calls_data.append({
             'id': c.id,
@@ -554,6 +572,7 @@ def revocalls_calls_api(request):
             'total_duration_today_seconds': total_duration_today,
             'total_duration_today_formatted': total_duration_formatted,
             'total_all_time': total_all_time,
+            'last_call_today': last_call_today_display,
         },
         'dialed_breakdown': dialed_breakdown,
         'last_webhook_ping': last_ping,

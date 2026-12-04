@@ -616,7 +616,7 @@
               <span class="text-blue-500">📞</span>
             </div>
             <div class="text-2xl font-black text-slate-800" id="revocallsStatToday">0</div>
-            <div class="text-[11px] text-slate-400 mt-1">Incoming since midnight</div>
+            <div class="text-[11px] text-slate-500 mt-1 font-medium" id="revocallsStatLastCall">🕒 Last call: No calls yet</div>
           </div>
 
           <div class="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs flex flex-col justify-between">
@@ -1164,5 +1164,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{% static 'js/app.js' %}?v=33.0"></script>
+<script src="{% static 'js/app.js' %}?v=34.0"></script>
 {% endblock %}
