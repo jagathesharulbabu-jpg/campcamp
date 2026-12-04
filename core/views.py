@@ -18,7 +18,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from .models import User, Country, Client, PopupLink, CallLog, CloudAccount, DailyActivity, RevocallsCall
-from .sheet_sync import sync_today_calls_from_sheets
+from .sheet_sync import sync_today_calls_from_sheets, lookup_column_calls
 from .revocalls import process_revocalls_webhook_payload
 from .serializers import (
     UserSerializer, CountrySerializer, ClientSerializer,
@@ -95,7 +95,7 @@ def get_geo_call_stats(force=False, quick=False):
         client_name = client.name if client else ''
 
         # Direct individual calls for this client from sheet
-        calls = column_call_counts.get(field_name, 0) if field_name else 0
+        calls = lookup_column_calls(column_call_counts, field_name) if field_name else 0
         is_active = (country.status == Country.Status.ACTIVE)
         geo_status = 'ACTIVE' if is_active else 'PAUSED'
 
@@ -149,8 +149,8 @@ def get_geo_call_stats(force=False, quick=False):
     total_calls_today = sum(g['calls_count'] for g in geo_list)
 
     last_tabs = {
-        'sheet1': {'name': active_tab_name, 'gid': '0'},
-        'sheet2': {'name': active_tab_name, 'gid': '0'},
+        'sheet1': {'name': active_tab_name, 'gid': str(sheet_summary.get('sheet1_gid', '0'))},
+        'sheet2': {'name': active_tab_name, 'gid': str(sheet_summary.get('sheet2_gid', '0'))},
     }
 
     return (

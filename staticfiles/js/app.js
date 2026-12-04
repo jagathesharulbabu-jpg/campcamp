@@ -1260,7 +1260,7 @@ function renderGeoCards() {
           ? `${c.name} - ${clientName}`
           : c.name;
         const code = (c.flag_emoji && c.flag_emoji.length <= 4 ? c.flag_emoji : c.name.slice(0, 2)).toUpperCase();
-        const calls = state.columnCallCounts[state.clientMappings[String(c.id)]] || c.calls_count || 0;
+        const calls = getColumnCallsCount(state.clientMappings[String(c.id)]) || c.calls_count || 0;
         const isActive = (c.status || '').toUpperCase() === 'ACTIVE';
         const lastCallTime = getGeoCardLastCallString({ id: c.id, calls_count: calls });
 
@@ -1429,6 +1429,20 @@ function updatePulseTabDisplay() {
   labelEl.title = `Active Sheet Tab: ${tabName} (Click to set or switch tab)`;
 }
 
+function getColumnCallsCount(fieldName) {
+  if (!fieldName || !state.columnCallCounts) return 0;
+  if (state.columnCallCounts[fieldName] !== undefined) {
+    return Number(state.columnCallCounts[fieldName]) || 0;
+  }
+  const target = String(fieldName).trim().toLowerCase();
+  for (const [col, cnt] of Object.entries(state.columnCallCounts)) {
+    if (String(col).trim().toLowerCase() === target) {
+      return Number(cnt) || 0;
+    }
+  }
+  return 0;
+}
+
 /**
  * Render Settings View: 1-to-1 Client Campaign ↔ Sheet Column Mapping
  */
@@ -1487,7 +1501,7 @@ function renderSettingsView() {
     const clients = country.clients || [];
     const clientName = clients.length > 0 ? clients[0].name : '';
     const mappedField = state.clientMappings[String(country.id)] || '';
-    const calls = state.columnCallCounts[mappedField] || 0;
+    const calls = getColumnCallsCount(mappedField);
     const isActive = (country.status || '').toUpperCase() === 'ACTIVE';
 
     return `
@@ -1512,7 +1526,7 @@ function renderSettingsView() {
                   ${state.isLocked ? 'disabled' : ''}>
             <option value="">-- Select Sheet Field --</option>
             ${availableCols.map(col => {
-              const colCalls = state.columnCallCounts[col] || 0;
+              const colCalls = getColumnCallsCount(col);
               const isSelected = (mappedField.trim().toLowerCase() === col.trim().toLowerCase());
               return `<option value="${escapeHtml(col)}" ${isSelected ? 'selected' : ''}>${escapeHtml(col)} (${colCalls} calls)</option>`;
             }).join('')}
@@ -2304,7 +2318,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const countryId = fieldSelect.dataset.countryId;
       const newField = fieldSelect.value;
       state.clientMappings[String(countryId)] = newField;
-      const calls = state.columnCallCounts[newField] || 0;
+      const calls = getColumnCallsCount(newField);
       const callsCell = document.getElementById(`country-calls-cell-${countryId}`);
       if (callsCell) {
         callsCell.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold font-mono ${calls > 0 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-50 text-slate-400 border border-slate-200'}`;

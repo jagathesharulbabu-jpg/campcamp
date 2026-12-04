@@ -55,10 +55,10 @@ FALLBACK_COLUMN_CALLS = {
 }
 
 DEFAULT_SETTINGS = {
-    "active_tab": "26-nov-26",
+    "active_tab": "4-dec-26",
     "tab_mode": "manual",
-    "sheet1_tab_override": "26-nov-26",
-    "sheet2_tab_override": "26-nov-26",
+    "sheet1_tab_override": "4-dec-26",
+    "sheet2_tab_override": "4-dec-26",
     "is_locked": True,
     "client_mappings": {
         "8": "DE pulkit",
@@ -74,22 +74,37 @@ DEFAULT_SETTINGS = {
     }
 }
 
+SUMMARY_CACHE_KEY = "sheet_today_calls_summary_v6"
+
+
+def format_tab_date(dt):
+    """Formats a date as 'D-mmm-yy' without leading zero on day (e.g. '4-dec-26', '27-nov-26')."""
+    return f"{dt.day}-{dt.strftime('%b-%y').lower()}"
+
 
 def get_today_tab_name():
-    """Generates today's tab name in 'DD-mmm-YY' format in local time, e.g. '26-nov-26'."""
+    """Generates today's tab name in 'D-mmm-YY' format in local time, e.g. '4-dec-26'."""
     now = timezone.localtime()
-    return now.strftime("%d-%b-%y").lower()
+    return format_tab_date(now)
 
 
-def get_recent_tab_names(limit=10):
-    """Returns the list of recent tabs matching the user's format (e.g. 26-nov-26, 25-nov-26, etc.)."""
+def get_recent_tab_names(limit=10, extra_sheet_tabs=None):
+    """Returns recent tab names matching the sheet's format (e.g. '4-dec-26', '3-dec-26', '30-nov-26')."""
     now = timezone.localtime()
     tabs = []
-    # Generate past days
+    # Include latest real tabs from Google Sheet in reverse order (newest first)
+    if extra_sheet_tabs:
+        for name, _gid in reversed(extra_sheet_tabs[-limit:]):
+            clean = str(name).strip()
+            if clean and clean not in tabs:
+                tabs.append(clean)
+    # Also include recent calendar days without leading zero
     for i in range(limit):
         d = now - timedelta(days=i)
-        tabs.append(d.strftime("%d-%b-%y").lower())
-    return tabs
+        formatted = format_tab_date(d)
+        if formatted not in tabs:
+            tabs.append(formatted)
+    return tabs[:limit]
 
 
 def get_sheet_settings():
@@ -115,72 +130,173 @@ def save_sheet_settings(data):
         print(f"Error saving sheet_settings.json: {e}")
         return False
 
+    cache.delete(SUMMARY_CACHE_KEY)
+    cache.delete("sheet_today_calls_summary_v5")
     cache.delete("sheet_today_calls_summary_v4")
     cache.delete("cached_column_calls_v4")
+    cache.delete(f"sheet_tabs_meta_{SHEET_1_ID}")
+    cache.delete(f"sheet_tabs_meta_{SHEET_2_ID}")
     return True
 
 
-def fetch_sheet_csv_by_tab_name(sheet_id, tab_name, timeout=6, custom_gid=None):
-    """Downloads CSV data for specific tab name or GID from Google Sheet."""
-    import urllib.parse
+def _normalize_tab_key(name):
+    """Normalizes tab names for comparison: lowercase, collapsed spaces, strips leading zeros from numbers (04-dec-26 -> 4-dec-26)."""
+    s = str(name or '').strip().lower()
+    s = re.sub(r'\b0+(\d+)', r'\1', s)
+    s = re.sub(r'\s+', ' ', s)
+    return s
 
-    # 1. Try candidate tab names FIRST (auto-adapting 26-nov-26, 26-nov, Nov 26, etc.)
-    candidates = [str(tab_name)]
-    t_str = str(tab_name).strip()
-    if '-26' in t_str:
-        candidates.append(t_str.replace('-26', ''))
-    elif not t_str.endswith('-26'):
-        candidates.append(f"{t_str}-26")
 
-    # Add month/day permutation variants (e.g. 26-nov -> Nov 26, nov 26, 26 Nov)
-    parts = t_str.replace('-26', '').split('-')
+def _build_tab_candidates(tab_name):
+    """Generates normalized candidate strings for matching a requested tab name (handling 04-dec-26 vs 4-dec-26, missing -26, etc.)."""
+    raw = str(tab_name or '').strip()
+    norm = _normalize_tab_key(raw)
+    candidates = [norm]
+
+    # Strip / add '-26' (or current 2-digit year suffix)
+    no_year = re.sub(r'-\d{2}$', '', norm)
+    if no_year != norm:
+        candidates.append(no_year)
+    else:
+        yr = timezone.localtime().strftime('%y')
+        candidates.append(f"{norm}-{yr}")
+
+    # Day/month permutations (e.g. '4-dec' -> 'dec 4', '4 dec', 'dec-4')
+    parts = no_year.split('-')
     if len(parts) == 2:
-        d, m = parts[0], parts[1]
-        candidates.append(f"{m} {d}")
-        candidates.append(f"{m.title()} {d}")
-        candidates.append(f"{d} {m}")
-        candidates.append(f"{d} {m.title()}")
-
-    # Common casing
-    for c in list(candidates):
-        candidates.append(c.lower())
-        candidates.append(c.title())
+        d, m = parts[0].strip(), parts[1].strip()
+        candidates.extend([
+            f"{m} {d}",
+            f"{d} {m}",
+            f"{m}-{d}",
+            f"{d}-{m}",
+        ])
 
     seen = set()
-    unique_candidates = [x for x in candidates if not (x in seen or seen.add(x))]
+    return [c for c in candidates if c and not (c in seen or seen.add(c))]
 
-    for candidate in unique_candidates:
-        csv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet={urllib.parse.quote(str(candidate))}"
+
+def fetch_sheet_tabs(sheet_id, timeout=12, force=False):
+    """
+    Fetches the list of (tab_name, gid) tuples from Google Sheets /htmlview.
+    Cached for 60 seconds unless force=True, with a 1-hour backup cache on transient errors.
+    """
+    meta_cache_key = f"sheet_tabs_meta_{sheet_id}"
+    backup_cache_key = f"sheet_tabs_backup_{sheet_id}"
+    if not force:
+        cached_tabs = cache.get(meta_cache_key)
+        if cached_tabs is not None:
+            return cached_tabs
+
+    url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/htmlview"
+    for attempt in range(2):
         try:
             req = urllib.request.Request(
-                csv_url,
+                url,
                 headers={
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                    'Accept': 'text/csv,text/plain,*/*'
                 }
             )
             with urllib.request.urlopen(req, timeout=timeout) as response:
-                content = response.read().decode('utf-8', errors='ignore')
-                reader = list(csv.reader(io.StringIO(content)))
-                if reader and len(reader) > 0:
-                    return reader
+                html = response.read().decode('utf-8', errors='ignore')
+            tabs = re.findall(
+                r'items\.push\(\{name:\s*"([^"]+)",\s*pageUrl:\s*"[^"]+",\s*gid:\s*"([^"]+)"',
+                html
+            )
+            if tabs:
+                cache.set(meta_cache_key, tabs, 60)
+                cache.set(backup_cache_key, tabs, 3600)
+                return tabs
         except Exception:
             continue
 
-    # 2. If tab name matching failed AND explicit GID provided (e.g. manual override), try GID
+    return cache.get(backup_cache_key) or []
+
+
+def resolve_tab_gid(sheet_id, tab_name, timeout=12, force=False):
+    """
+    Resolves a tab name (e.g. '04-dec-26' or '4-dec-26') to its exact (actual_name, gid)
+    using the real Google Sheet tab list so gviz/tq never silently falls back to tab 0.
+    """
+    tabs = fetch_sheet_tabs(sheet_id, timeout=timeout, force=force)
+    if not tabs:
+        return None, None, []
+
+    candidates = _build_tab_candidates(tab_name)
+    norm_map = {}
+    for actual_name, gid in tabs:
+        key = _normalize_tab_key(actual_name)
+        norm_map[key] = (actual_name, gid)
+
+    for cand in candidates:
+        if cand in norm_map:
+            matched_name, matched_gid = norm_map[cand]
+            return matched_name, matched_gid, tabs
+
+    # If not found in cached tab list, force-refresh once in case a new tab was just added
+    if not force:
+        fresh_tabs = fetch_sheet_tabs(sheet_id, timeout=timeout, force=True)
+        if fresh_tabs:
+            fresh_map = {_normalize_tab_key(n): (n, g) for n, g in fresh_tabs}
+            for cand in candidates:
+                if cand in fresh_map:
+                    matched_name, matched_gid = fresh_map[cand]
+                    return matched_name, matched_gid, fresh_tabs
+            return None, None, fresh_tabs
+
+    return None, None, tabs
+
+
+def fetch_sheet_csv_by_gid(sheet_id, gid, timeout=10):
+    """Downloads CSV data directly by exact GID so Google Sheets never returns a wrong fallback tab."""
+    try:
+        gid_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
+        req = urllib.request.Request(
+            gid_url,
+            headers={
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': 'text/csv,text/plain,*/*'
+            }
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            content = response.read().decode('utf-8', errors='ignore')
+            reader = list(csv.reader(io.StringIO(content)))
+            if reader and len(reader) > 0:
+                return reader
+    except Exception:
+        pass
+    return []
+
+
+def fetch_sheet_csv_by_tab_name(sheet_id, tab_name, timeout=12, custom_gid=None, force=False):
+    """
+    Downloads CSV data for a specific tab name from Google Sheet.
+    Resolves the real GID from the sheet's tab list (handling '04-dec-26' <-> '4-dec-26')
+    so Google Sheets never silently returns tab 0 ('Nov 13-25' / 'Feb 9-26') when a tab is missing.
+    """
     if custom_gid:
-        try:
-            gid_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={custom_gid}"
-            req = urllib.request.Request(gid_url, headers={'User-Agent': 'Mozilla/5.0'})
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                content = response.read().decode('utf-8', errors='ignore')
-                reader = list(csv.reader(io.StringIO(content)))
-                if reader and len(reader) > 0:
-                    return reader
-        except Exception:
-            pass
+        rows = fetch_sheet_csv_by_gid(sheet_id, custom_gid, timeout=timeout)
+        if rows:
+            return rows
+
+    _matched_name, matched_gid, _tabs = resolve_tab_gid(sheet_id, tab_name, timeout=timeout, force=force)
+    if matched_gid:
+        return fetch_sheet_csv_by_gid(sheet_id, matched_gid, timeout=timeout)
 
     return []
+
+
+def lookup_column_calls(column_counts, field_name):
+    """Looks up call count for a mapped field name, with case-insensitive whitespace-trimmed fallback."""
+    if not field_name or not column_counts:
+        return 0
+    if field_name in column_counts:
+        return column_counts[field_name]
+    target = str(field_name).strip().lower()
+    for col, cnt in column_counts.items():
+        if str(col).strip().lower() == target:
+            return cnt
+    return 0
 
 
 def parse_raw_column_calls(rows):
@@ -223,7 +339,7 @@ def sync_today_calls_from_sheets(force=False, quick=False):
     2. Downloads and counts calls for each column.
     3. Resolves each client campaign's calls directly from its mapped sheet field.
     """
-    cache_key = "sheet_today_calls_summary_v5"
+    cache_key = SUMMARY_CACHE_KEY
     if not force:
         cached = cache.get(cache_key)
         if cached:
@@ -235,7 +351,7 @@ def sync_today_calls_from_sheets(force=False, quick=False):
                 settings_data.get('active_tab') or
                 settings_data.get('sheet1_tab_override') or
                 settings_data.get('today_tab') or
-                '26-nov-26'
+                get_today_tab_name()
             ).strip()
             return {
                 'active_tab_name': active_tab_name,
@@ -251,7 +367,7 @@ def sync_today_calls_from_sheets(force=False, quick=False):
                 'column_call_counts': FALLBACK_COLUMN_CALLS.copy(),
                 'client_mappings': settings_data.get('client_mappings', {}),
                 'is_locked': settings_data.get('is_locked', True),
-                'recent_tabs': get_recent_tab_names(8)
+                'recent_tabs': get_recent_tab_names(10)
             }
 
     settings_data = get_sheet_settings()
@@ -259,7 +375,7 @@ def sync_today_calls_from_sheets(force=False, quick=False):
         settings_data.get('active_tab') or
         settings_data.get('sheet1_tab_override') or
         settings_data.get('today_tab') or
-        '26-nov-26'
+        get_today_tab_name()
     ).strip()
     tab_mode = settings_data.get('tab_mode', 'manual')
     today_tab = active_tab_name
@@ -267,9 +383,12 @@ def sync_today_calls_from_sheets(force=False, quick=False):
     is_locked = settings_data.get('is_locked', True)
     client_mappings = settings_data.get('client_mappings', {})
 
-    # Fetch rows directly from the manually configured active tab for both sheets
-    rows_sheet1 = fetch_sheet_csv_by_tab_name(SHEET_1_ID, active_tab_name)
-    rows_sheet2 = fetch_sheet_csv_by_tab_name(SHEET_2_ID, active_tab_name)
+    # Resolve real GIDs once so we fetch the exact tab (e.g. '04-dec-26' -> '4-dec-26') and get actual recent tabs
+    matched_name1, matched_gid1, tabs1 = resolve_tab_gid(SHEET_1_ID, active_tab_name, force=force)
+    matched_name2, matched_gid2, tabs2 = resolve_tab_gid(SHEET_2_ID, active_tab_name, force=force)
+
+    rows_sheet1 = fetch_sheet_csv_by_gid(SHEET_1_ID, matched_gid1, timeout=10) if matched_gid1 else []
+    rows_sheet2 = fetch_sheet_csv_by_gid(SHEET_2_ID, matched_gid2, timeout=10) if matched_gid2 else []
 
     sheet1_connected = len(rows_sheet1) > 0
     sheet2_connected = len(rows_sheet2) > 0
@@ -300,18 +419,21 @@ def sync_today_calls_from_sheets(force=False, quick=False):
 
     all_available_columns = list(dict.fromkeys(headers1 + headers2 + AVAILABLE_SHEET_COLUMNS))
 
-    # Build per-campaign calls using client_mappings
-    # Maps country_id -> field_name -> call_count
+    # Build per-campaign calls using client_mappings (with case-insensitive fallback)
     campaign_calls = {}
     for country_id, field_name in client_mappings.items():
-        campaign_calls[country_id] = combined_column_counts.get(field_name, 0)
+        campaign_calls[country_id] = lookup_column_calls(combined_column_counts, field_name)
+
+    resolved_display_tab = matched_name1 or matched_name2 or active_tab_name
 
     summary = {
         'sheet_connected': sheet_connected,
         'tab_mode': tab_mode,
-        'active_tab_name': active_tab_name,
-        'today_tab': today_tab,
-        'recent_tabs': get_recent_tab_names(),
+        'active_tab_name': resolved_display_tab,
+        'today_tab': resolved_display_tab,
+        'sheet1_gid': matched_gid1 or '0',
+        'sheet2_gid': matched_gid2 or '0',
+        'recent_tabs': get_recent_tab_names(10, extra_sheet_tabs=tabs1 or tabs2),
         'available_columns': all_available_columns,
         'column_call_counts': combined_column_counts,
         'client_mappings': client_mappings,
