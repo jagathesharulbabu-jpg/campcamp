@@ -23,7 +23,9 @@ urlpatterns = [
 
     # Revocalls Real-Time Webhook & API Routes
     path('api/v1/revocalls/webhook/', views.revocalls_webhook_api, name='revocalls_webhook'),
+    path('api/v1/revocalls/webhook', views.revocalls_webhook_api),
     path('api/revocalls/webhook/', views.revocalls_webhook_api),  # short alias
+    path('api/revocalls/webhook', views.revocalls_webhook_api),
     path('dashboard/api/v1/revocalls/webhook/', views.revocalls_webhook_api),  # dashboard path alias
     path('dashboard/api/revocalls/webhook/', views.revocalls_webhook_api),
     path('api/v1/revocalls/calls/', views.revocalls_calls_api, name='revocalls_calls_api'),

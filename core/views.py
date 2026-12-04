@@ -324,7 +324,13 @@ def revocalls_webhook_api(request):
 
     if request.method == 'GET':
         # If call parameters are provided via GET query params, process them
-        has_call_params = any(k in request.GET for k in ['call_id', 'caller_number', 'from', 'phone', 'caller', 'id'])
+        has_call_params = any(
+            k.lower() in [
+                'call_id', 'caller_id', 'caller_number', 'from', 'phone',
+                'caller', 'id', 'dialed', 'dialed_number', 'destination_number', 'call_date'
+            ]
+            for k in request.GET.keys()
+        )
         if has_call_params:
             payload = request.GET.dict()
             call_obj, created, error = process_revocalls_webhook_payload(payload)
@@ -357,7 +363,11 @@ def revocalls_webhook_api(request):
     # Parse body first (JSON or form data)
     if request.body:
         try:
-            payload = json.loads(request.body.decode('utf-8'))
+            parsed_body = json.loads(request.body.decode('utf-8'))
+            if isinstance(parsed_body, list) and parsed_body and isinstance(parsed_body[0], dict):
+                payload = parsed_body[0]
+            elif isinstance(parsed_body, dict):
+                payload = parsed_body
         except Exception:
             try:
                 payload = request.POST.dict()

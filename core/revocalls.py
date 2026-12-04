@@ -96,6 +96,14 @@ def parse_call_time(raw_time):
             return timezone.now()
 
     time_str = str(raw_time).strip()
+    if time_str.isdigit():
+        try:
+            ts = float(time_str)
+            if ts > 1e11:
+                ts = ts / 1000.0
+            return datetime.fromtimestamp(ts, tz=timezone.get_current_timezone())
+        except Exception:
+            pass
     try:
         parsed = parse_datetime(time_str)
         if parsed:
@@ -142,8 +150,15 @@ def process_revocalls_webhook_payload(payload):
     if not isinstance(payload, dict):
         return None, False, "Invalid payload: expected JSON object or form dictionary"
 
-    # Lowercase key map for case-insensitive matching
-    p_lower = {str(k).strip().lower(): v for k, v in payload.items()}
+    # Lowercase key map for case-insensitive matching (flatten nested data/call dicts if present)
+    p_lower = {}
+    for nested_key in ('data', 'call', 'payload'):
+        nested_val = payload.get(nested_key)
+        if isinstance(nested_val, dict):
+            for nk, nv in nested_val.items():
+                p_lower[str(nk).strip().lower()] = nv
+    for k, v in payload.items():
+        p_lower[str(k).strip().lower()] = v
 
     # Extract Call ID with priority
     call_id = (
@@ -263,10 +278,10 @@ def process_revocalls_webhook_payload(payload):
         sub = f"{clean_p}_{clean_d}" if (clean_p or clean_d) else uuid.uuid4().hex[:8]
         call_id = f"revo_{sub}_{time_slot}"
 
-    call_id = str(call_id).strip()
-    caller_number = str(caller_number).strip()
-    destination_number = str(destination_number).strip()
-    campaign_name = str(campaign_name).strip()
+    call_id = str(call_id).strip()[:150]
+    caller_number = str(caller_number).strip()[:60]
+    destination_number = str(destination_number).strip()[:60]
+    campaign_name = str(campaign_name).strip()[:150]
     country_code = str(country_code).strip()[:10].upper()
 
     defaults = {
