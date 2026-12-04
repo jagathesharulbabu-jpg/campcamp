@@ -528,6 +528,23 @@ def revocalls_calls_api(request):
 
     webhook_url = request.build_absolute_uri(reverse('revocalls_webhook'))
 
+    last_ping = cache.get('revocalls_last_webhook_ping')
+    latest_real = RevocallsCall.objects.exclude(call_id__startswith='test_').order_by('-updated_at').first()
+    if latest_real:
+        t_upd = timezone.localtime(latest_real.updated_at)
+        db_ping = {
+            'time': t_upd.strftime('%d %b, %H:%M:%S'),
+            'iso': t_upd.isoformat(),
+            'method': 'POST',
+            'status_code': 200,
+            'action': 'saved',
+            'caller': latest_real.caller_number,
+            'dialed': latest_real.destination_number,
+            'error': '',
+        }
+        if not last_ping or (last_ping.get('iso', '') < db_ping['iso']):
+            last_ping = db_ping
+
     return JsonResponse({
         'status': 'SUCCESS',
         'stats': {
@@ -539,7 +556,7 @@ def revocalls_calls_api(request):
             'total_all_time': total_all_time,
         },
         'dialed_breakdown': dialed_breakdown,
-        'last_webhook_ping': cache.get('revocalls_last_webhook_ping'),
+        'last_webhook_ping': last_ping,
         'recent_webhook_pings': cache.get('revocalls_recent_pings') or [],
         'calls': calls_data,
         'webhook_url': webhook_url,
