@@ -29,6 +29,8 @@ urlpatterns = [
     path('dashboard/api/v1/revocalls/webhook/', views.revocalls_webhook_api),  # dashboard path alias
     path('dashboard/api/revocalls/webhook/', views.revocalls_webhook_api),
     path('api/v1/revocalls/calls/', views.revocalls_calls_api, name='revocalls_calls_api'),
+    path('api/v1/revocalls/calls/<int:call_id>/delete/', views.revocalls_delete_call_api, name='revocalls_delete_call_api'),
+    path('api/v1/revocalls/clear-tests/', views.revocalls_clear_tests_api, name='revocalls_clear_tests_api'),
     path('api/v1/revocalls/test-webhook/', views.revocalls_test_webhook_api, name='revocalls_test_webhook_api'),
 
     # REST API Routes (Ready for external apps, webhooks & ajax)

@@ -122,10 +122,17 @@ def parse_call_time(raw_time):
         '%Y-%m-%dT%H:%M:%SZ',
         '%b %d, %Y, %I:%M:%S %p',
         '%b %d, %Y, %H:%M:%S',
+        '%b %d, %Y %I:%M:%S %p',
+        '%b %d %Y, %I:%M:%S %p',
         '%b %d, %I:%M:%S %p',
+        '%b %d, %I:%M %p',
         '%b %d, %H:%M:%S',
+        '%d %b, %H:%M:%S',
+        '%d %b %Y, %H:%M:%S',
+        '%m/%d/%Y, %I:%M:%S %p',
         '%m/%d/%Y %I:%M:%S %p',
         '%m/%d/%Y %H:%M:%S',
+        '%d/%m/%Y %H:%M:%S',
     )
     for fmt in date_formats:
         try:
@@ -139,6 +146,18 @@ def parse_call_time(raw_time):
             continue
 
     return timezone.now()
+
+
+def _clean_placeholder_value(val):
+    """Strips unreplaced template placeholders like [Call:...] or {caller_id} and empty dashes."""
+    if val is None:
+        return ''
+    s = str(val).strip()
+    if not s or s in ('-//-', '--', 'null', 'None', 'undefined'):
+        return ''
+    if (s.startswith('[') and s.endswith(']')) or (s.startswith('{') and s.endswith('}')):
+        return ''
+    return s
 
 
 def process_revocalls_webhook_payload(payload):
@@ -172,7 +191,7 @@ def process_revocalls_webhook_payload(payload):
     )
 
     # Extract Caller ID / Caller Phone Number
-    caller_number = (
+    caller_number = _clean_placeholder_value(
         p_lower.get('caller id') or
         p_lower.get('caller_id') or
         p_lower.get('caller') or
@@ -187,7 +206,7 @@ def process_revocalls_webhook_payload(payload):
     )
 
     # Dialed Phone Number (Destination / DID)
-    destination_number = (
+    destination_number = _clean_placeholder_value(
         p_lower.get('dialed') or
         p_lower.get('dialed_number') or
         p_lower.get('destination_number') or
@@ -200,7 +219,7 @@ def process_revocalls_webhook_payload(payload):
     )
 
     # Campaign Name
-    campaign_name = (
+    campaign_name = _clean_placeholder_value(
         p_lower.get('campaign_name') or
         p_lower.get('campaign') or
         p_lower.get('campaign_id') or
@@ -236,11 +255,10 @@ def process_revocalls_webhook_payload(payload):
         duration_seconds = 0
 
     # Call Timestamp / Call Date
-    raw_time = (
+    raw_time = _clean_placeholder_value(
         p_lower.get('call date') or
         p_lower.get('call_date') or
         p_lower.get('call_time') or
-        p_lower.get('call date') or
         p_lower.get('timestamp') or
         p_lower.get('start_time') or
         p_lower.get('datetime') or
@@ -251,12 +269,11 @@ def process_revocalls_webhook_payload(payload):
     call_time = parse_call_time(raw_time)
 
     # Country code
-    country_code = (
+    country_code = _clean_placeholder_value(
         p_lower.get('country_code') or
         p_lower.get('country') or
-        p_lower.get('geo') or
-        detect_country_code(caller_number, campaign_name)
-    )
+        p_lower.get('geo')
+    ) or detect_country_code(caller_number or destination_number, campaign_name)
 
     # Recording URL
     recording_url = (

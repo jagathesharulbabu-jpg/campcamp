@@ -303,6 +303,31 @@ def sheet_settings_api(request):
 # Revocalls Real-Time Webhook & Calls APIs
 # ============================================================================
 
+def _record_revocalls_webhook_ping(method, status_code, payload=None, error=None, action=None):
+    """Stores recent Revocalls webhook hits in cache for real-time troubleshooting in UI."""
+    try:
+        from django.core.cache import cache
+        now_local = timezone.localtime(timezone.now())
+        keys = list(payload.keys())[:8] if isinstance(payload, dict) else []
+        entry = {
+            'time': now_local.strftime('%d %b, %H:%M:%S'),
+            'iso': now_local.isoformat(),
+            'method': method,
+            'status_code': status_code,
+            'action': action or ('error' if error else 'healthcheck'),
+            'keys': keys,
+            'caller': str((payload or {}).get('caller_id') or (payload or {}).get('caller_number') or '')[:30],
+            'dialed': str((payload or {}).get('dialed') or (payload or {}).get('destination_number') or '')[:30],
+            'error': str(error)[:120] if error else '',
+        }
+        cache.set('revocalls_last_webhook_ping', entry, 86400)
+        recent = cache.get('revocalls_recent_pings') or []
+        recent.insert(0, entry)
+        cache.set('revocalls_recent_pings', recent[:5], 86400)
+    except Exception:
+        pass
+
+
 @csrf_exempt
 def revocalls_webhook_api(request):
     """
@@ -319,6 +344,7 @@ def revocalls_webhook_api(request):
             request.GET.get('secret')
         )
         if provided_secret != expected_secret:
+            _record_revocalls_webhook_ping(request.method, 401, error='Unauthorized secret')
             return JsonResponse({'status': 'error', 'message': 'Unauthorized: invalid webhook secret'}, status=401)
 
     if request.method == 'GET':
@@ -334,7 +360,10 @@ def revocalls_webhook_api(request):
             payload = request.GET.dict()
             call_obj, created, error = process_revocalls_webhook_payload(payload)
             if error:
+                _record_revocalls_webhook_ping('GET', 400, payload=payload, error=error)
                 return JsonResponse({'status': 'error', 'message': error}, status=400)
+            status_code = 201 if created else 200
+            _record_revocalls_webhook_ping('GET', status_code, payload=payload, action='created' if created else 'updated')
             return JsonResponse({
                 'status': 'success',
                 'action': 'created' if created else 'updated',
@@ -345,7 +374,7 @@ def revocalls_webhook_api(request):
                 'call_status': call_obj.call_status,
                 'duration_seconds': call_obj.duration_seconds,
                 'call_time': call_obj.call_time.isoformat(),
-            }, status=201 if created else 200)
+            }, status=status_code)
 
         # Health-check endpoint for Revocalls webhook verification
         return JsonResponse({
@@ -356,6 +385,7 @@ def revocalls_webhook_api(request):
         })
 
     if request.method != 'POST':
+        _record_revocalls_webhook_ping(request.method, 405, error='Method not allowed')
         return JsonResponse({'status': 'error', 'message': 'Method not allowed. Use POST for incoming webhooks.'}, status=405)
 
     payload = {}
@@ -382,12 +412,16 @@ def revocalls_webhook_api(request):
                 payload[k] = v
 
     if not payload:
+        _record_revocalls_webhook_ping('POST', 400, error='Empty payload received')
         return JsonResponse({'status': 'error', 'message': 'Empty payload received'}, status=400)
 
     call_obj, created, error = process_revocalls_webhook_payload(payload)
     if error:
+        _record_revocalls_webhook_ping('POST', 400, payload=payload, error=error)
         return JsonResponse({'status': 'error', 'message': error}, status=400)
 
+    status_code = 201 if created else 200
+    _record_revocalls_webhook_ping('POST', status_code, payload=payload, action='created' if created else 'updated')
     return JsonResponse({
         'status': 'success',
         'action': 'created' if created else 'updated',
@@ -398,7 +432,7 @@ def revocalls_webhook_api(request):
         'call_status': call_obj.call_status,
         'duration_seconds': call_obj.duration_seconds,
         'call_time': call_obj.call_time.isoformat(),
-    }, status=201 if created else 200)
+    }, status=status_code)
 
 
 @login_required
@@ -407,21 +441,42 @@ def revocalls_calls_api(request):
     Returns real-time Revocalls incoming calls and summary statistics.
     Used for dashboard live feed and auto-polling.
     """
+    from django.core.cache import cache
     # Time range: today since midnight in local time
     today_start = timezone.localtime(timezone.now()).replace(hour=0, minute=0, second=0, microsecond=0)
 
-    total_today = RevocallsCall.objects.filter(call_time__gte=today_start).count()
-    answered_today = RevocallsCall.objects.filter(call_time__gte=today_start, call_status='ANSWERED').count()
-    missed_today = RevocallsCall.objects.filter(call_time__gte=today_start, call_status__in=['MISSED', 'FAILED', 'BUSY']).count()
+    today_qs = RevocallsCall.objects.filter(call_time__gte=today_start)
+    total_today = today_qs.count()
+    answered_today = today_qs.filter(call_status='ANSWERED').count()
+    missed_today = today_qs.filter(call_status__in=['MISSED', 'FAILED', 'BUSY']).count()
     
-    total_duration_today = sum(RevocallsCall.objects.filter(call_time__gte=today_start).values_list('duration_seconds', flat=True))
+    total_duration_today = sum(today_qs.values_list('duration_seconds', flat=True))
     total_all_time = RevocallsCall.objects.count()
+
+    # Breakdown by Dialed Number today (helps verify daily rotating dialed numbers like +18339151701)
+    dialed_rows = (
+        today_qs.exclude(destination_number='')
+        .values('destination_number')
+        .annotate(cnt=Count('id'))
+        .order_by('-cnt')[:8]
+    )
+    dialed_breakdown = [{'number': r['destination_number'], 'count': r['cnt']} for r in dialed_rows]
 
     dur_mins = total_duration_today // 60
     dur_secs = total_duration_today % 60
     total_duration_formatted = f"{dur_mins}m {dur_secs}s" if dur_mins > 0 else f"{dur_secs}s"
 
     query = RevocallsCall.objects.all()
+
+    # Date scope filter (TODAY vs ALL)
+    scope = request.GET.get('scope', '').strip().upper()
+    if scope == 'TODAY':
+        query = query.filter(call_time__gte=today_start)
+
+    # Dialed number quick filter
+    dialed_filter = request.GET.get('dialed', '').strip()
+    if dialed_filter:
+        query = query.filter(destination_number__icontains=dialed_filter)
 
     # Search filter
     search_q = request.GET.get('search', '').strip()
@@ -483,10 +538,30 @@ def revocalls_calls_api(request):
             'total_duration_today_formatted': total_duration_formatted,
             'total_all_time': total_all_time,
         },
+        'dialed_breakdown': dialed_breakdown,
+        'last_webhook_ping': cache.get('revocalls_last_webhook_ping'),
+        'recent_webhook_pings': cache.get('revocalls_recent_pings') or [],
         'calls': calls_data,
         'webhook_url': webhook_url,
         'timestamp': timezone.now().isoformat()
     })
+
+
+@login_required
+@require_POST
+def revocalls_delete_call_api(request, call_id):
+    """Deletes a single Revocalls call record from the live stream."""
+    call_obj = get_object_or_404(RevocallsCall, id=call_id)
+    call_obj.delete()
+    return JsonResponse({'status': 'SUCCESS', 'message': 'Call record deleted.'})
+
+
+@login_required
+@require_POST
+def revocalls_clear_tests_api(request):
+    """Clears simulated test_* call records so only live Revocalls records remain."""
+    deleted_count, _ = RevocallsCall.objects.filter(call_id__startswith='test_').delete()
+    return JsonResponse({'status': 'SUCCESS', 'deleted': deleted_count})
 
 
 @login_required

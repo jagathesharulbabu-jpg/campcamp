@@ -69,7 +69,11 @@ const state = {
   },
   revocallsWebhookUrl: '',
   revocallsFilter: 'ALL',
+  revocallsDateScope: 'ALL',
+  revocallsDialedFilter: '',
   revocallsSearch: '',
+  revocallsDialedBreakdown: [],
+  revocallsLastPing: null,
 
   async fetchAll() {
     try {
@@ -101,7 +105,10 @@ const state = {
 
   async fetchRevocallsCalls(forceRender = false) {
     try {
-      let url = `/api/v1/revocalls/calls/?status=${encodeURIComponent(this.revocallsFilter)}`;
+      let url = `/api/v1/revocalls/calls/?status=${encodeURIComponent(this.revocallsFilter)}&scope=${encodeURIComponent(this.revocallsDateScope || 'ALL')}`;
+      if (this.revocallsDialedFilter) {
+        url += `&dialed=${encodeURIComponent(this.revocallsDialedFilter)}`;
+      }
       if (this.revocallsSearch.trim()) {
         url += `&search=${encodeURIComponent(this.revocallsSearch.trim())}`;
       }
@@ -111,11 +118,18 @@ const state = {
         this.revocallsCalls = data.calls || [];
         if (data.stats) this.revocallsStats = data.stats;
         if (data.webhook_url) this.revocallsWebhookUrl = data.webhook_url;
+        this.revocallsDialedBreakdown = data.dialed_breakdown || [];
+        this.revocallsLastPing = data.last_webhook_ping || null;
 
         // Update sidebar badge
         const badge = document.getElementById('sidebarRevocallsBadge');
         if (badge) {
           badge.textContent = `${this.revocallsStats.total_today || 0} Calls`;
+        }
+
+        const syncedEl = document.getElementById('revocallsLastSyncedAt');
+        if (syncedEl) {
+          syncedEl.textContent = `Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}`;
         }
 
         if (this.activeView === 'revocalls' || forceRender) {
@@ -1680,6 +1694,44 @@ function renderRevocallsSection() {
     webhookDisplay.textContent = state.revocallsWebhookUrl;
   }
 
+  // 1b. Update Last Webhook Ping Status
+  const pingEl = document.getElementById('revocallsLastPingStatus');
+  if (pingEl) {
+    const p = state.revocallsLastPing;
+    if (p) {
+      const ok = p.status_code >= 200 && p.status_code < 300;
+      const pillCls = ok ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-red-50 border-red-200 text-red-700';
+      const icon = ok ? '✅' : '⚠️';
+      const detail = p.error ? `Error: ${escapeHtml(p.error)}` : `${escapeHtml(p.method)} ${p.status_code} (${escapeHtml(p.action)})`;
+      pingEl.innerHTML = `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border ${pillCls}">${icon} Last Webhook Hit: <strong>${escapeHtml(p.time)}</strong> &bull; ${detail}</span>`;
+    } else {
+      pingEl.innerHTML = `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800">⏳ No live Revocalls webhook hit since last server restart &mdash; ensure webhook is attached to your Campaign in Revocalls.</span>`;
+    }
+  }
+
+  // 1c. Render Today's Dialed Numbers Breakdown Chips
+  const dialedWrap = document.getElementById('revocallsDialedChipsWrap');
+  const dialedChips = document.getElementById('revocallsDialedChips');
+  if (dialedWrap && dialedChips) {
+    const list = state.revocallsDialedBreakdown || [];
+    if (list.length > 0) {
+      dialedWrap.classList.remove('hidden');
+      dialedChips.innerHTML = list.map(d => {
+        const isSelected = state.revocallsDialedFilter === d.number;
+        return `
+          <button type="button" class="px-2.5 py-1 rounded-full font-mono text-[11px] font-bold border transition-all ${isSelected ? 'bg-blue-600 text-white border-blue-600 shadow-xs' : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'}"
+                  data-revo-dialed="${escapeHtml(d.number)}"
+                  title="Filter calls to dialed number ${escapeHtml(d.number)}">
+            ${escapeHtml(d.number)} <span class="ml-1 opacity-80">(${d.count})</span>
+          </button>
+        `;
+      }).join('') + (state.revocallsDialedFilter ? `<button type="button" class="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-800 underline" data-revo-dialed="">Clear filter</button>` : '');
+    } else {
+      dialedWrap.classList.add('hidden');
+      dialedChips.innerHTML = '';
+    }
+  }
+
   // 2. Render Table Rows
   const tbody = document.getElementById('revocallsTableBody');
   if (!tbody) return;
@@ -1768,9 +1820,14 @@ function renderRevocallsSection() {
           ${escapeHtml(c.duration_formatted)}
         </td>
         <td class="py-3 px-4 text-right whitespace-nowrap">
-          <button type="button" class="btn btn-outline text-[11px] py-1 px-2.5" onclick="inspectRevocallsPayload(${c.id})" title="Inspect complete webhook payload">
-            🔍 Inspect
-          </button>
+          <div class="inline-flex items-center gap-1.5">
+            <button type="button" class="btn btn-outline text-[11px] py-1 px-2.5" onclick="inspectRevocallsPayload(${c.id})" title="Inspect complete webhook payload">
+              🔍 Inspect
+            </button>
+            <button type="button" class="btn btn-outline text-[11px] py-1 px-2 text-red-600 hover:bg-red-50 border-red-200" onclick="deleteRevocallsCall(${c.id})" title="Delete call record">
+              🗑️
+            </button>
+          </div>
         </td>
       </tr>
     `;
@@ -1787,6 +1844,23 @@ window.inspectRevocallsPayload = function(callId) {
     jsonPre.textContent = JSON.stringify(call.raw_data || call, null, 2);
   }
   Modal.open('revocallsInspectModal');
+};
+
+window.deleteRevocallsCall = async function(callId) {
+  try {
+    const res = await fetch(`/api/v1/revocalls/calls/${callId}/delete/`, {
+      method: 'POST',
+      headers: { 'X-CSRFToken': getCsrfToken() }
+    });
+    if (res.ok) {
+      showToast('Call record removed', 'info');
+      await state.fetchRevocallsCalls(true);
+    } else {
+      showToast('Could not delete call record', 'error');
+    }
+  } catch (e) {
+    showToast('Error deleting call record', 'error');
+  }
 };
 
 // 7. Event Handlers & Initialization
@@ -1815,10 +1889,17 @@ document.addEventListener('DOMContentLoaded', () => {
     state.fetchGeoCalls(true);
   }, 25000);
 
-  // Automatic Real-Time Revocalls Webhook Live Poll (Every 10 seconds)
+  // Automatic Real-Time Revocalls Webhook Live Poll (Every 5s while viewing Revocalls, 15s background)
   setInterval(() => {
-    state.fetchRevocallsCalls(state.activeView === 'revocalls');
-  }, 10000);
+    if (state.activeView === 'revocalls') {
+      state.fetchRevocallsCalls(true);
+    }
+  }, 5000);
+  setInterval(() => {
+    if (state.activeView !== 'revocalls') {
+      state.fetchRevocallsCalls(false);
+    }
+  }, 15000);
 
   // Sidebar Navigation View Tabs
   document.getElementById('tabCampaignsBtn')?.addEventListener('click', () => switchView('campaigns'));
@@ -1826,6 +1907,47 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('tabAzureBtn')?.addEventListener('click', () => switchView('azure'));
   document.getElementById('tabRevocallsBtn')?.addEventListener('click', () => switchView('revocalls'));
   document.getElementById('tabSettingsBtn')?.addEventListener('click', () => switchView('settings'));
+
+  // Revocalls Setup Guide Toggle
+  document.getElementById('revocallsToggleGuideBtn')?.addEventListener('click', () => {
+    document.getElementById('revocallsSetupGuideBox')?.classList.toggle('hidden');
+  });
+
+  // Revocalls Clear Simulated Test Calls Button
+  document.getElementById('revocallsClearTestsBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/v1/revocalls/clear-tests/', {
+        method: 'POST',
+        headers: { 'X-CSRFToken': getCsrfToken() }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        showToast(`Cleared ${data.deleted || 0} simulated test call(s)`, 'info');
+        await state.fetchRevocallsCalls(true);
+      }
+    } catch (e) {
+      showToast('Error clearing test calls', 'error');
+    }
+  });
+
+  // Revocalls Dialed Number Quick Filter Chips
+  document.getElementById('revocallsDialedChips')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-revo-dialed]');
+    if (!chip) return;
+    const num = chip.dataset.revoDialed || '';
+    state.revocallsDialedFilter = (num && state.revocallsDialedFilter === num) ? '' : num;
+    state.fetchRevocallsCalls(true);
+  });
+
+  // Revocalls Date Scope Filter Pills (All Dates vs Today)
+  document.querySelectorAll('[data-revo-scope]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      document.querySelectorAll('[data-revo-scope]').forEach(b => b.classList.remove('active'));
+      e.currentTarget.classList.add('active');
+      state.revocallsDateScope = e.currentTarget.dataset.revoScope || 'ALL';
+      state.fetchRevocallsCalls(true);
+    });
+  });
 
   // Revocalls Copy Webhook Button
   document.getElementById('revocallsCopyWebhookBtn')?.addEventListener('click', () => {

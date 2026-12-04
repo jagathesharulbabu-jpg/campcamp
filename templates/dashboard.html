@@ -535,18 +535,25 @@
         <!-- Header & Action Bar -->
         <section class="main-filter-bar mb-4">
           <div class="filter-left">
-            <div class="flex items-center gap-2 mb-1">
+            <div class="flex items-center gap-2 mb-1 flex-wrap">
               <span class="text-xl">📲</span>
               <h2 class="section-heading text-lg font-bold text-slate-800 m-0">Revocalls Real-Time Inbound Calls</h2>
               <span class="badge-live-pulse" id="revocallsLiveBadge">
                 <span class="pulse-dot"></span> LIVE WEBHOOK
               </span>
+              <span class="text-[11px] font-mono text-slate-400" id="revocallsLastSyncedAt"></span>
             </div>
             <p class="section-subtext text-xs text-slate-500">
-              Real-time incoming call stream captured via Revocalls Outgoing Webhook into PostgreSQL. Auto-refreshes live.
+              Real-time incoming call stream captured via Revocalls Outgoing Webhook into PostgreSQL. Auto-refreshes every 5s.
             </p>
           </div>
-          <div class="filter-right flex items-center gap-2">
+          <div class="filter-right flex items-center gap-2 flex-wrap">
+            <button type="button" class="btn btn-outline text-xs" id="revocallsToggleGuideBtn" title="Show Revocalls webhook configuration guide">
+              <span>❓ Setup Guide</span>
+            </button>
+            <button type="button" class="btn btn-outline text-xs" id="revocallsClearTestsBtn" title="Remove simulated test calls">
+              <span>🧹 Clear Tests</span>
+            </button>
             <button type="button" class="btn btn-outline text-xs" id="revocallsSimulateTestBtn" title="Simulate a test call to verify webhook receiver">
               <span>⚡ Send Test Call</span>
             </button>
@@ -561,24 +568,43 @@
           </div>
         </section>
 
-        <!-- Webhook Configuration Info Card -->
+        <!-- Webhook Configuration & Live Ping Diagnostic Card -->
         <div class="bg-gradient-to-r from-blue-50/80 to-indigo-50/80 border border-blue-200/80 rounded-xl p-3.5 mb-4 shadow-xs">
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div class="flex items-start gap-2.5">
-              <span class="text-blue-600 text-lg mt-0.5">🔗</span>
-              <div>
+            <div class="flex items-start gap-2.5 min-w-0">
+              <span class="text-blue-600 text-lg mt-0.5 shrink-0">🔗</span>
+              <div class="min-w-0">
                 <div class="text-xs font-bold text-blue-900 mb-0.5">Your Revocalls Outgoing Webhook URL</div>
                 <div class="text-[11px] text-blue-700 leading-relaxed">
-                  In your Revocalls account, go to <strong>Settings &gt; Outgoing Webhook / Integrations</strong>, and paste this endpoint URL:
+                  Paste in <strong>Integrations &gt; Outgoing Webhooks (POST)</strong> and attach it to your <strong>Campaign / Call Flow</strong>:
+                </div>
+                <div class="mt-1.5 text-[11px] font-medium" id="revocallsLastPingStatus">
+                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/80 border border-blue-200 text-slate-600">
+                    ⏳ Checking incoming webhook receiver status...
+                  </span>
                 </div>
               </div>
             </div>
-            <div class="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-300 shadow-2xs">
-              <code class="text-xs font-mono font-bold text-blue-800 select-all" id="revocallsWebhookUrlDisplay">Loading webhook URL...</code>
-              <button type="button" class="text-xs text-blue-600 hover:text-blue-800 font-bold px-2 py-0.5 rounded hover:bg-blue-50 transition-colors" id="revocallsCopyWebhookBtn" title="Copy Webhook URL">
+            <div class="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-300 shadow-2xs min-w-0">
+              <code class="text-xs font-mono font-bold text-blue-800 select-all break-all" id="revocallsWebhookUrlDisplay">Loading webhook URL...</code>
+              <button type="button" class="text-xs text-blue-600 hover:text-blue-800 font-bold px-2 py-0.5 rounded hover:bg-blue-50 transition-colors shrink-0" id="revocallsCopyWebhookBtn" title="Copy Webhook URL">
                 📋 Copy
               </button>
             </div>
+          </div>
+
+          <!-- Collapsible Revocalls Setup Guide -->
+          <div class="hidden mt-3 pt-3 border-t border-blue-200/70 text-xs text-slate-700 bg-white/85 rounded-lg p-3" id="revocallsSetupGuideBox">
+            <div class="font-bold text-blue-900 mb-2">Quick Checklist for Live Calls in Revocalls:</div>
+            <ol class="list-decimal list-inside space-y-1 text-[11px] leading-relaxed">
+              <li>Set Method to <strong>POST</strong> with URL above, and under <strong>PARAMS</strong> add:
+                <code class="bg-slate-100 px-1 py-0.5 rounded font-mono">call_date</code> = <code class="bg-slate-100 px-1 py-0.5 rounded font-mono">[Call:timestamp]</code>,
+                <code class="bg-slate-100 px-1 py-0.5 rounded font-mono">caller_id</code> = <code class="bg-slate-100 px-1 py-0.5 rounded font-mono">[Call:caller_number]</code>,
+                <code class="bg-slate-100 px-1 py-0.5 rounded font-mono">dialed</code> = <code class="bg-slate-100 px-1 py-0.5 rounded font-mono">[Call:dialed_number]</code> (or DID token — avoid <code class="bg-slate-100 px-1 py-0.5 rounded font-mono">traffic_source</code>).
+              </li>
+              <li>Click <strong>Save / Enable</strong> on the Outgoing Webhook (note: <em>TEST VALUE</em> is only for the Test Request button and does not filter real calls).</li>
+              <li><strong>Important:</strong> Go to <strong>Manage Campaigns &rarr; your campaign &rarr; Webhooks / Pixels</strong> (or your Call Flow) and attach this Outgoing Webhook so Revocalls fires it on live calls.</li>
+            </ol>
           </div>
         </div>
 
@@ -621,17 +647,31 @@
           </div>
         </div>
 
+        <!-- Today's Dialed Numbers Breakdown (Auto-populates as calls arrive) -->
+        <div class="hidden bg-white border border-slate-200 rounded-xl p-3 mb-4 shadow-2xs" id="revocallsDialedChipsWrap">
+          <div class="flex items-center flex-wrap gap-2 text-xs">
+            <span class="font-bold text-slate-600">📞 Today's Dialed Numbers:</span>
+            <div class="flex items-center flex-wrap gap-1.5" id="revocallsDialedChips"></div>
+          </div>
+        </div>
+
         <!-- Filter & Search Toolbar -->
         <div class="bg-white border border-slate-200 rounded-xl p-3 mb-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-          <div class="flex items-center gap-2 flex-1 min-w-[240px]">
-            <input type="text" id="revocallsSearchInput" class="form-control text-xs py-1.5" placeholder="Search phone #, campaign, destination, or Call ID...">
+          <div class="flex items-center gap-2 flex-1 min-w-[220px]">
+            <input type="text" id="revocallsSearchInput" class="form-control text-xs py-1.5" placeholder="Search phone #, dialed #, campaign, or Call ID...">
           </div>
-          <div class="flex items-center gap-1.5 text-xs">
-            <span class="text-slate-400 mr-1 font-medium">Status:</span>
-            <button class="filter-pill active" data-revo-status="ALL" id="revoFilterAll">All (<span id="revoFilterCountAll">0</span>)</button>
-            <button class="filter-pill" data-revo-status="ANSWERED" id="revoFilterAnswered">Answered</button>
-            <button class="filter-pill" data-revo-status="RINGING" id="revoFilterRinging">Ringing</button>
-            <button class="filter-pill" data-revo-status="MISSED" id="revoFilterMissed">Missed</button>
+          <div class="flex items-center flex-wrap gap-2 text-xs">
+            <div class="flex items-center gap-1 border-r border-slate-200 pr-2">
+              <button class="filter-pill active" data-revo-scope="ALL" id="revoScopeAll">All Dates</button>
+              <button class="filter-pill" data-revo-scope="TODAY" id="revoScopeToday">Today</button>
+            </div>
+            <div class="flex items-center flex-wrap gap-1">
+              <span class="text-slate-400 mr-1 font-medium">Status:</span>
+              <button class="filter-pill active" data-revo-status="ALL" id="revoFilterAll">All (<span id="revoFilterCountAll">0</span>)</button>
+              <button class="filter-pill" data-revo-status="ANSWERED" id="revoFilterAnswered">Answered</button>
+              <button class="filter-pill" data-revo-status="RINGING" id="revoFilterRinging">Ringing</button>
+              <button class="filter-pill" data-revo-status="MISSED" id="revoFilterMissed">Missed</button>
+            </div>
           </div>
         </div>
 
@@ -1124,5 +1164,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{% static 'js/app.js' %}?v=32.0"></script>
+<script src="{% static 'js/app.js' %}?v=33.0"></script>
 {% endblock %}
