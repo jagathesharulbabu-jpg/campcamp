@@ -286,27 +286,36 @@ def fetch_sheet_csv_by_tab_name(sheet_id, tab_name, timeout=12, custom_gid=None,
     return []
 
 
+def lookup_column_value(column_map, field_name, default=None):
+    """Looks up a value in a column-keyed dict, with case-insensitive whitespace-trimmed fallback."""
+    if not field_name or not column_map:
+        return default
+    if field_name in column_map:
+        return column_map[field_name]
+    target = str(field_name).strip().lower()
+    for col, val in column_map.items():
+        if str(col).strip().lower() == target:
+            return val
+    return default
+
+
 def lookup_column_calls(column_counts, field_name):
     """Looks up call count for a mapped field name, with case-insensitive whitespace-trimmed fallback."""
-    if not field_name or not column_counts:
-        return 0
-    if field_name in column_counts:
-        return column_counts[field_name]
-    target = str(field_name).strip().lower()
-    for col, cnt in column_counts.items():
-        if str(col).strip().lower() == target:
-            return cnt
-    return 0
+    return lookup_column_value(column_counts, field_name, default=0)
 
 
-def parse_raw_column_calls(rows):
-    """Counts non-empty phone rows under each column in Row 1."""
+def parse_raw_column_calls_detailed(rows):
+    """
+    Counts non-empty phone rows under each column in Row 1 and tracks the
+    latest (bottom-most) non-empty entry value per column.
+    """
     if not rows or len(rows) < 1:
-        return {}, []
+        return {}, [], {}
 
     header_row = rows[0]
     raw_counts = {}
     ordered_headers = []
+    last_values = {}
 
     for col_idx, header in enumerate(header_row):
         header_str = str(header).strip()
@@ -315,15 +324,110 @@ def parse_raw_column_calls(rows):
 
         ordered_headers.append(header_str)
         call_count = 0
+        latest_val = ''
         for row in rows[1:]:
             if col_idx < len(row):
                 val = str(row[col_idx]).strip()
                 if val and val not in ('-', 'N/A', 'NONE', 'NULL', header_str):
                     call_count += 1
+                    latest_val = val
 
         raw_counts[header_str] = call_count
+        last_values[header_str] = latest_val
 
+    return raw_counts, ordered_headers, last_values
+
+
+def parse_raw_column_calls(rows):
+    """Counts non-empty phone rows under each column in Row 1."""
+    raw_counts, ordered_headers, _last_values = parse_raw_column_calls_detailed(rows)
     return raw_counts, ordered_headers
+
+
+def update_column_activity_timestamps(tab_name, raw_counts, last_values):
+    """
+    Compares freshly fetched sheet column counts/values against PostgreSQL baseline.
+    - First time a column is seen on a tab: stores baseline with last_entry_at=None (no fake timestamp).
+    - Whenever a new mobile number is entered (count increases or latest entry changes): stamps last_entry_at=now.
+    """
+    if not raw_counts:
+        return
+    try:
+        from .models import SheetColumnActivity
+        tab_key = _normalize_tab_key(tab_name)
+        now = timezone.now()
+        existing = {
+            obj.column_name: obj
+            for obj in SheetColumnActivity.objects.filter(tab_name=tab_key)
+        }
+
+        to_create = []
+        to_update = []
+
+        for col, cnt in raw_counts.items():
+            col_key = str(col).strip().lower()
+            if not col_key:
+                continue
+            latest_val = str(last_values.get(col, '') or '').strip()[:150]
+            obj = existing.get(col_key)
+
+            if obj is None:
+                to_create.append(SheetColumnActivity(
+                    tab_name=tab_key,
+                    column_name=col_key,
+                    last_count=cnt,
+                    last_value=latest_val,
+                    last_entry_at=None,
+                ))
+            else:
+                changed = False
+                if cnt == 0:
+                    if obj.last_count != 0 or obj.last_value != '' or obj.last_entry_at is not None:
+                        obj.last_count = 0
+                        obj.last_value = ''
+                        obj.last_entry_at = None
+                        changed = True
+                elif cnt > obj.last_count or (cnt == obj.last_count and latest_val and obj.last_value and latest_val != obj.last_value):
+                    obj.last_count = cnt
+                    obj.last_value = latest_val
+                    obj.last_entry_at = now
+                    changed = True
+                elif cnt < obj.last_count or (not obj.last_value and latest_val):
+                    obj.last_count = cnt
+                    obj.last_value = latest_val
+                    changed = True
+
+                if changed:
+                    to_update.append(obj)
+
+        if to_create:
+            SheetColumnActivity.objects.bulk_create(to_create, ignore_conflicts=True)
+        if to_update:
+            SheetColumnActivity.objects.bulk_update(to_update, ['last_count', 'last_value', 'last_entry_at'])
+    except Exception as e:
+        print(f"SheetColumnActivity update skipped: {e}")
+
+
+def get_saved_column_entry_times(tab_name, column_names=None):
+    """Returns dict of {column_name: iso_timestamp} for columns with recorded new entries on this tab."""
+    result = {}
+    try:
+        from .models import SheetColumnActivity
+        tab_key = _normalize_tab_key(tab_name)
+        db_times = {
+            obj.column_name: obj.last_entry_at.isoformat()
+            for obj in SheetColumnActivity.objects.filter(tab_name=tab_key, last_entry_at__isnull=False)
+        }
+        if column_names:
+            for col in column_names:
+                iso = db_times.get(str(col).strip().lower())
+                if iso:
+                    result[col] = iso
+        else:
+            result.update(db_times)
+    except Exception:
+        pass
+    return result
 
 
 def get_column_call_counts():
@@ -365,6 +469,7 @@ def sync_today_calls_from_sheets(force=False, quick=False):
                     'BE ARUN', 'ms ARUN'
                 ],
                 'column_call_counts': FALLBACK_COLUMN_CALLS.copy(),
+                'column_entry_times': get_saved_column_entry_times(active_tab_name),
                 'client_mappings': settings_data.get('client_mappings', {}),
                 'is_locked': settings_data.get('is_locked', True),
                 'recent_tabs': get_recent_tab_names(10)
@@ -394,9 +499,17 @@ def sync_today_calls_from_sheets(force=False, quick=False):
     sheet2_connected = len(rows_sheet2) > 0
     sheet_connected = sheet1_connected or sheet2_connected
 
-    # Parse columns
-    raw_counts1, headers1 = parse_raw_column_calls(rows_sheet1)
-    raw_counts2, headers2 = parse_raw_column_calls(rows_sheet2)
+    # Parse columns and latest entries
+    raw_counts1, headers1, last_vals1 = parse_raw_column_calls_detailed(rows_sheet1)
+    raw_counts2, headers2, last_vals2 = parse_raw_column_calls_detailed(rows_sheet2)
+
+    resolved_display_tab = matched_name1 or matched_name2 or active_tab_name
+
+    # Update DB entry timestamps ONLY for sheets that actually connected cleanly
+    if sheet1_connected:
+        update_column_activity_timestamps(resolved_display_tab, raw_counts1, last_vals1)
+    if sheet2_connected:
+        update_column_activity_timestamps(resolved_display_tab, raw_counts2, last_vals2)
 
     # Combined column call counts
     combined_column_counts = {col: 0 for col in AVAILABLE_SHEET_COLUMNS}
@@ -418,13 +531,12 @@ def sync_today_calls_from_sheets(force=False, quick=False):
         combined_column_counts = FALLBACK_COLUMN_CALLS.copy()
 
     all_available_columns = list(dict.fromkeys(headers1 + headers2 + AVAILABLE_SHEET_COLUMNS))
+    column_entry_times = get_saved_column_entry_times(resolved_display_tab, all_available_columns)
 
     # Build per-campaign calls using client_mappings (with case-insensitive fallback)
     campaign_calls = {}
     for country_id, field_name in client_mappings.items():
         campaign_calls[country_id] = lookup_column_calls(combined_column_counts, field_name)
-
-    resolved_display_tab = matched_name1 or matched_name2 or active_tab_name
 
     summary = {
         'sheet_connected': sheet_connected,
@@ -436,6 +548,7 @@ def sync_today_calls_from_sheets(force=False, quick=False):
         'recent_tabs': get_recent_tab_names(10, extra_sheet_tabs=tabs1 or tabs2),
         'available_columns': all_available_columns,
         'column_call_counts': combined_column_counts,
+        'column_entry_times': column_entry_times,
         'client_mappings': client_mappings,
         'campaign_calls': campaign_calls,
         'is_locked': is_locked,

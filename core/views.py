@@ -18,7 +18,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from .models import User, Country, Client, PopupLink, CallLog, CloudAccount, DailyActivity, RevocallsCall
-from .sheet_sync import sync_today_calls_from_sheets, lookup_column_calls
+from .sheet_sync import sync_today_calls_from_sheets, lookup_column_calls, lookup_column_value
 from .revocalls import process_revocalls_webhook_payload
 from .serializers import (
     UserSerializer, CountrySerializer, ClientSerializer,
@@ -82,11 +82,13 @@ def get_geo_call_stats(force=False, quick=False):
     recent_tabs = sheet_summary.get('recent_tabs', [])
     available_columns = sheet_summary.get('available_columns', [])
     column_call_counts = sheet_summary.get('column_call_counts', {})
+    column_entry_times = sheet_summary.get('column_entry_times', {})
     client_mappings = sheet_summary.get('client_mappings', {})
     is_locked = sheet_summary.get('is_locked', True)
 
     all_geos_data = {}
     geo_list = []
+    now_local = timezone.localtime()
 
     for country in all_countries:
         cid_str = str(country.id)
@@ -102,29 +104,25 @@ def get_geo_call_stats(force=False, quick=False):
         code = (country.flag_emoji if len(country.flag_emoji) <= 4 else country.name[:2]).upper()
         display_label = f"{country.name} - {client_name}" if client_name else country.name
 
-        # Determine last call time display
-        latest_call = CallLog.objects.filter(
-            Q(country=country) |
-            Q(client__country=country) |
-            Q(geo_code__iexact=code)
-        ).order_by('-created_at').first()
-
-        now = timezone.localtime()
-        if latest_call and latest_call.created_at:
-            delta = now - timezone.localtime(latest_call.created_at)
-            mins = max(0, int(delta.total_seconds() // 60))
-            time_str = timezone.localtime(latest_call.created_at).strftime('%H:%M')
-            if mins < 1:
-                last_call_time = f"Just now ({time_str})"
-            elif mins < 60:
-                last_call_time = f"{mins}m ago ({time_str})"
-            else:
-                last_call_time = f"Today {time_str} ({mins // 60}h {mins % 60}m ago)"
-        elif calls > 0:
-            time_str = now.strftime('%H:%M')
-            last_call_time = f"Just now ({time_str})"
-        else:
-            last_call_time = "No calls yet"
+        # Only show entry timestamp if a new mobile number was actually entered in this sheet column
+        entry_iso = lookup_column_value(column_entry_times, field_name, default='') if field_name else ''
+        last_call_time = ''
+        if entry_iso:
+            try:
+                from django.utils.dateparse import parse_datetime
+                dt = parse_datetime(entry_iso)
+                if dt:
+                    dt_local = timezone.localtime(dt)
+                    mins = max(0, int((now_local - dt_local).total_seconds() // 60))
+                    time_str = dt_local.strftime('%H:%M')
+                    if mins < 1:
+                        last_call_time = f"Just now ({time_str})"
+                    elif mins < 60:
+                        last_call_time = f"{mins}m ago ({time_str})"
+                    else:
+                        last_call_time = f"Today {time_str} ({mins // 60}h {mins % 60}m ago)"
+            except Exception:
+                last_call_time = ''
 
         geo_item = {
             'id': country.id,
@@ -136,6 +134,7 @@ def get_geo_call_stats(force=False, quick=False):
             'calls_count': calls,
             'mapped_field': field_name,
             'last_call_time': last_call_time,
+            'last_entry_iso': entry_iso or '',
             'accent': 'emerald' if is_active else 'blue',
             'status': geo_status,
             'is_active': is_active,

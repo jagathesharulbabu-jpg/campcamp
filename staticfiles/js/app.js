@@ -39,8 +39,6 @@ const state = {
   collapsedCountryIds: new Set(),
   trackedGeos: safeJsonParse('tracked_geos', null),
   removedGeos: new Set((safeJsonParse('removed_geos', []) || []).map(String)),
-  lastCallTimestamps: safeJsonParse('last_call_timestamps', {}),
-  lastKnownCallCounts: safeJsonParse('last_call_counts', {}),
   geoList: [],
   isLoadingCalls: false,
   allGeosData: {},
@@ -55,6 +53,7 @@ const state = {
   sheet2TabOverride: '',
   availableColumns: [],
   columnCallCounts: {},
+  columnEntryTimes: {},
   clientMappings: {},
   isLocked: true,
   showOfflineCountries: false,
@@ -146,6 +145,7 @@ const state = {
         if (data.tab_mode) this.tabMode = data.tab_mode;
         if (data.available_columns) this.availableColumns = data.available_columns;
         if (data.column_call_counts) this.columnCallCounts = data.column_call_counts;
+        if (data.column_entry_times) this.columnEntryTimes = data.column_entry_times;
         if (data.client_mappings) this.clientMappings = data.client_mappings;
         if (data.is_locked !== undefined) this.isLocked = data.is_locked;
 
@@ -175,6 +175,7 @@ const state = {
         if (data.sheet2_tab_override !== undefined) this.sheet2TabOverride = data.sheet2_tab_override;
         if (data.available_columns) this.availableColumns = data.available_columns;
         if (data.column_call_counts) this.columnCallCounts = data.column_call_counts;
+        if (data.column_entry_times) this.columnEntryTimes = data.column_entry_times;
         if (data.client_mappings) this.clientMappings = data.client_mappings;
         if (data.is_locked !== undefined) this.isLocked = data.is_locked;
 
@@ -1237,49 +1238,27 @@ function renderApp() {
 }
 
 /**
- * Helper to compute live elapsed time for a geo card
+ * Formats latest Google Sheet entry timestamp for a geo card ONLY when a real new entry was recorded.
  */
 function getGeoCardLastCallString(geo) {
-  const calls = Number(geo.calls_count || 0);
-  const cid = String(geo.id || geo.code || '');
-  if (!state.lastCallTimestamps || typeof state.lastCallTimestamps !== 'object') {
-    state.lastCallTimestamps = {};
-  }
-  if (!state.lastKnownCallCounts || typeof state.lastKnownCallCounts !== 'object') {
-    state.lastKnownCallCounts = {};
-  }
-
-  if (calls <= 0) {
-    if (cid && (state.lastCallTimestamps[cid] || state.lastKnownCallCounts[cid])) {
-      delete state.lastCallTimestamps[cid];
-      state.lastKnownCallCounts[cid] = 0;
-      try {
-        localStorage.setItem('last_call_timestamps', JSON.stringify(state.lastCallTimestamps));
-        localStorage.setItem('last_call_counts', JSON.stringify(state.lastKnownCallCounts));
-      } catch (e) {}
+  const iso = geo.last_entry_iso;
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return geo.last_call_time || '';
+    const diffMins = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
+    const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    if (diffMins < 1) return `Just now (${timeStr})`;
+    if (diffMins < 60) return `${diffMins}m ago (${timeStr})`;
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) {
+      return `Today ${timeStr} (${Math.floor(diffMins / 60)}h ${diffMins % 60}m ago)`;
     }
-    return "No calls yet";
+    const dateFormatted = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return `${dateFormatted}, ${timeStr}`;
+  } catch (e) {
+    return geo.last_call_time || '';
   }
-
-  const prevCount = Number(state.lastKnownCallCounts[cid] || 0);
-  if (!state.lastCallTimestamps[cid] || calls > prevCount) {
-    state.lastCallTimestamps[cid] = Date.now();
-    state.lastKnownCallCounts[cid] = calls;
-    try {
-      localStorage.setItem('last_call_timestamps', JSON.stringify(state.lastCallTimestamps));
-      localStorage.setItem('last_call_counts', JSON.stringify(state.lastKnownCallCounts));
-    } catch (e) {}
-  } else if (calls !== prevCount) {
-    state.lastKnownCallCounts[cid] = calls;
-    try { localStorage.setItem('last_call_counts', JSON.stringify(state.lastKnownCallCounts)); } catch (e) {}
-  }
-
-  const recorded = state.lastCallTimestamps[cid] || Date.now();
-  const diffMins = Math.max(0, Math.floor((Date.now() - recorded) / 60000));
-  const timeStr = new Date(recorded).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  if (diffMins < 1) return `Just now (${timeStr})`;
-  if (diffMins < 60) return `${diffMins}m ago (${timeStr})`;
-  return `Today ${timeStr} (${Math.floor(diffMins / 60)}h ${diffMins % 60}m ago)`;
 }
 
 /**
@@ -1301,9 +1280,10 @@ function renderGeoCards() {
           ? `${c.name} - ${clientName}`
           : c.name;
         const code = (c.flag_emoji && c.flag_emoji.length <= 4 ? c.flag_emoji : c.name.slice(0, 2)).toUpperCase();
-        const calls = getColumnCallsCount(state.clientMappings[String(c.id)]) || c.calls_count || 0;
+        const mappedField = state.clientMappings[String(c.id)] || '';
+        const calls = getColumnCallsCount(mappedField) || c.calls_count || 0;
         const isActive = (c.status || '').toUpperCase() === 'ACTIVE';
-        const lastCallTime = getGeoCardLastCallString({ id: c.id, calls_count: calls });
+        const entryIso = (mappedField && state.columnEntryTimes && state.columnEntryTimes[mappedField]) || c.last_entry_iso || '';
 
         return {
           id: c.id,
@@ -1315,7 +1295,8 @@ function renderGeoCards() {
           calls_count: calls,
           is_active: isActive,
           accent: isActive ? 'emerald' : 'blue',
-          last_call_time: lastCallTime
+          last_entry_iso: entryIso,
+          last_call_time: c.last_call_time || ''
         };
       });
 
@@ -1377,10 +1358,12 @@ function renderGeoCards() {
           <span class="geo-calls-unit">Calls</span>
         </div>
 
-        <div class="geo-card-time-row">
-          <span class="geo-time-icon">🕒</span>
-          <span class="geo-last-call-text">Last call: <strong class="geo-time-highlight">${escapeHtml(lastCallStr)}</strong></span>
-        </div>
+        ${lastCallStr ? `
+          <div class="geo-card-time-row">
+            <span class="geo-time-icon">🕒</span>
+            <span class="geo-last-call-text">Last entry: <strong class="geo-time-highlight">${escapeHtml(lastCallStr)}</strong></span>
+          </div>
+        ` : ''}
       </div>
     `;
   }).join('');
@@ -1807,6 +1790,12 @@ window.inspectRevocallsPayload = function(callId) {
 
 // 7. Event Handlers & Initialization
 document.addEventListener('DOMContentLoaded', () => {
+  // Clean up deprecated client-only timestamp cache so only real sheet entry times appear
+  try {
+    localStorage.removeItem('last_call_timestamps');
+    localStorage.removeItem('last_call_counts');
+  } catch (e) {}
+
   // Prune any cards previously removed by user from server-rendered HTML immediately on DOM ready
   if (state.removedGeos && state.removedGeos.size > 0) {
     document.querySelectorAll('.geo-call-card').forEach(card => {

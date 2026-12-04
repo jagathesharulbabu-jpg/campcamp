@@ -335,3 +335,21 @@ class RevocallsCall(models.Model):
     def __str__(self):
         return f"[{self.call_status}] {self.caller_number} -> {self.campaign_name or 'Default'} ({self.call_time.strftime('%H:%M:%S')})"
 
+
+# 10. Per-Column Google Sheet Entry Activity Tracker
+class SheetColumnActivity(models.Model):
+    tab_name = models.CharField(max_length=80, db_index=True)
+    column_name = models.CharField(max_length=120, db_index=True)
+    last_count = models.PositiveIntegerField(default=0)
+    last_value = models.CharField(max_length=150, blank=True, default='')
+    last_entry_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('tab_name', 'column_name')
+        verbose_name_plural = 'Sheet Column Activities'
+
+    def __str__(self):
+        return f"[{self.tab_name}] {self.column_name}: {self.last_count}"
+
+

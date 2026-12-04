@@ -294,10 +294,12 @@
                 <span class="geo-calls-unit">Calls</span>
               </div>
 
+              {% if geo.last_call_time %}
               <div class="geo-card-time-row">
                 <span class="geo-time-icon">🕒</span>
-                <span class="geo-last-call-text">Last call: <strong class="geo-time-highlight">{{ geo.last_call_time|default:"No calls yet" }}</strong></span>
+                <span class="geo-last-call-text">Last entry: <strong class="geo-time-highlight">{{ geo.last_call_time }}</strong></span>
               </div>
+              {% endif %}
             </div>
             {% endfor %}
           </div>
@@ -1124,5 +1126,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{% static 'js/app.js' %}?v=30.0"></script>
+<script src="{% static 'js/app.js' %}?v=31.0"></script>
 {% endblock %}
